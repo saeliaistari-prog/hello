@@ -102,7 +102,7 @@ private:
 	DLCPack *m_currentPack;
 	DWORD m_packIndex, m_skinIndex;
 	DWORD m_originalSkinId;
-	wstring m_currentSkinPath, m_selectedSkinPath, m_selectedCapePath;
+	wstring m_currentSkinPath, m_selectedSkinPath, m_selectedCapePath, m_customSkinTextureName;
 	vector<SKIN_BOX *> *m_vAdditionalSkinBoxes;
 
 	bool m_bSlidingSkins, m_bAnimatingMove;
@@ -136,9 +136,12 @@ protected:
 	// TODO: This should be pure virtual in this class
 	virtual wstring getMoviePath();
 
+	bool m_bUsingCustomSkin;     // Flag indicating if a custom external skin is active
+
 public:
 	// INPUT
 	virtual void handleInput(int iPad, int key, bool repeat, bool pressed, bool released, bool &handled);
+	void LoadExternalSkin(); // Main function for selecting and loading an external skin via file picker
 
 	virtual void customDraw(IggyCustomDrawCallbackRegion *region);
 

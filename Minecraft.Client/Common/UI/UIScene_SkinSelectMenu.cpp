@@ -7,6 +7,8 @@
 #elif defined __PSVITA__
 #include <message_dialog.h>
 #endif
+#include <fstream>
+#include <commdlg.h> // Required for GetOpenFileNameW
 
 #define SKIN_SELECT_PACK_DEFAULT 0
 #define SKIN_SELECT_PACK_FAVORITES 1
@@ -53,6 +55,45 @@ UIScene_SkinSelectMenu::UIScene_SkinSelectMenu(int iPad, void *initData, UILayer
 	m_bSlidingSkins = false;
 	m_bAnimatingMove = false;
 	m_bSkinIndexChanged = false;
+
+	m_customSkinTextureName = L"";
+	m_bUsingCustomSkin = false;
+
+	// --- PERSISTENCE: Check for existing custom skin on disk ---
+	wstring username = ProfileManager.GetDisplayName(iPad);
+	if (username.empty()) username = L"default";
+	WCHAR skinPath[MAX_PATH];
+	swprintf(skinPath, 256, L"CustomSkin\\custom_skin_%ls.png", username.c_str());
+
+	std::ifstream file(skinPath, std::ios::binary | std::ios::ate);
+	if (file.is_open())
+	{
+		std::streamsize size = file.tellg();
+		if (size > 0 && size <= 2 * 1024 * 1024)
+		{
+			file.seekg(0, std::ios::beg);
+			PBYTE buffer = new (std::nothrow) BYTE[(size_t)size];
+			if (buffer && file.read((char*)buffer, size))
+			{
+				static int s_persistentLoadCount = 0;
+				s_persistentLoadCount++;
+				wchar_t nameBuf[256];
+				swprintf(nameBuf, 256, L"ugcskin%08X.png", 0x300 + (s_persistentLoadCount << 5));
+				m_customSkinTextureName = nameBuf;
+				app.AddMemoryTextureFile(m_customSkinTextureName, buffer, (DWORD)size);
+				m_bUsingCustomSkin = true;
+			}
+			else if (buffer) delete[] buffer;
+		}
+		file.close();
+	}
+
+	// If the player is already wearing a custom skin, override with the current one
+	if (!GET_IS_DLC_SKIN_FROM_BITMASK(m_originalSkinId) && GET_UGC_SKIN_ID_FROM_BITMASK(m_originalSkinId) != 0)
+	{
+		m_customSkinTextureName = m_currentSkinPath;
+		m_bUsingCustomSkin = true;
+	}
 
 	m_currentNavigation = eSkinNavigation_Skin;
 
@@ -223,6 +264,15 @@ void UIScene_SkinSelectMenu::handleInput(int iPad, int key, bool repeat, bool pr
 		if(pressed)
 		{
 			InputActionOK(iPad);
+		}
+		break;
+	case ACTION_MENU_X:
+		// Only allow changing the external skin if we are on the first slot of the default pack
+		if (pressed && !repeat && m_packIndex == SKIN_SELECT_PACK_DEFAULT && m_skinIndex == 0)
+		{
+			LoadExternalSkin();
+			handled = true;
+			return;
 		}
 		break;
 	case ACTION_MENU_UP:
@@ -401,6 +451,23 @@ void UIScene_SkinSelectMenu::handleInput(int iPad, int key, bool repeat, bool pr
 void UIScene_SkinSelectMenu::InputActionOK(unsigned int iPad)
 {
 	ui.AnimateKeyPress(iPad, ACTION_MENU_OK, false, true, false);
+
+	// If we are specifically on the custom skin slot (0) and we have a custom skin loaded,
+	// apply it and set the active flag to true.
+	if (!m_customSkinTextureName.empty() && m_packIndex == SKIN_SELECT_PACK_DEFAULT && m_skinIndex == 0)
+	{
+		ui.PlayUISFX(eSFX_Press);
+		app.SetPlayerSkin(iPad, m_customSkinTextureName);
+		m_currentSkinPath = app.GetPlayerSkinName(iPad);
+		m_originalSkinId = app.GetPlayerSkinId(iPad);
+		m_bUsingCustomSkin = true;
+		setCharacterSelected(true);
+		return;
+	}
+
+	// If the user selects a DIFFERENT skin (DLC, Default, etc.), clear the active flag 
+	// but KEEP m_customSkinTextureName so it stays in the menu.
+	m_bUsingCustomSkin = false;
 
 	// if the profile data has been changed, then force a profile write
 	// It seems we're allowed to break the 5 minute rule if it's the result of a user action
@@ -646,7 +713,28 @@ void UIScene_SkinSelectMenu::handleSkinIndexChanged()
 
 	m_controlSkinNamePlate.setVisible( false );
 
-	if( m_currentPack != NULL )
+	// --- PERSISTENCE: Custom Skin UI Display ---
+	// Show the "Custom Skin" info if we have a custom skin loaded and are on slot 0.
+	if (!m_customSkinTextureName.empty() && m_packIndex == SKIN_SELECT_PACK_DEFAULT && m_skinIndex == 0)
+	{
+		m_selectedSkinPath = m_customSkinTextureName;
+		m_selectedCapePath = L"";
+		m_vAdditionalSkinBoxes = NULL;
+		skinName = L"Custom Skin";
+		skinOrigin = L"External PNG";
+		
+		// If the player is currently wearing THE custom skin, show the checkmark.
+		// We use m_currentSkinPath (what the player is actually wearing) to decide.
+		if (m_selectedSkinPath.compare(app.GetPlayerSkinName(m_iPad)) == 0)
+		{
+			setCharacterSelected(true);
+		}
+
+		setCharacterLocked(false);
+		m_characters[eCharacter_Current].setVisible(true);
+		m_controlSkinNamePlate.setVisible(true);
+	}
+	else if( m_currentPack != NULL )
 	{
 		skinFile = m_currentPack->getSkinFile(m_skinIndex);
 		m_selectedSkinPath = skinFile->getPath();
@@ -752,6 +840,11 @@ void UIScene_SkinSelectMenu::handleSkinIndexChanged()
 	m_labelSkinName.setLabel(skinName);
 	m_labelSkinOrigin.setLabel(skinOrigin);
 
+	if (m_selectedSkinPath.compare(m_currentSkinPath) == 0)
+	{
+		setCharacterSelected(true); // Enable selection checkmark
+	}
+
 
 	if(m_vAdditionalSkinBoxes && m_vAdditionalSkinBoxes->size()!=0)
 	{
@@ -844,7 +937,15 @@ void UIScene_SkinSelectMenu::handleSkinIndexChanged()
 				switch(m_packIndex)
 				{
 				case SKIN_SELECT_PACK_DEFAULT:
-					backupTexture = getTextureId(nextIndex);
+					if (nextIndex == 0 && !m_customSkinTextureName.empty())
+					{
+						otherSkinPath = m_customSkinTextureName;
+						backupTexture = TN_MOB_CHAR;
+					}
+					else
+					{
+						backupTexture = getTextureId(nextIndex);
+					}
 					break;
 				case SKIN_SELECT_PACK_FAVORITES:
 					if(uiCurrentFavoriteC>0)
@@ -915,7 +1016,15 @@ void UIScene_SkinSelectMenu::handleSkinIndexChanged()
 				switch(m_packIndex)
 				{
 				case SKIN_SELECT_PACK_DEFAULT:
-					backupTexture = getTextureId(previousIndex);
+					if (previousIndex == 0 && !m_customSkinTextureName.empty())
+					{
+						otherSkinPath = m_customSkinTextureName;
+						backupTexture = TN_MOB_CHAR;
+					}
+					else
+					{
+						backupTexture = getTextureId(previousIndex);
+					}
 					break;
 				case SKIN_SELECT_PACK_FAVORITES:
 					if(uiCurrentFavoriteC>0)
@@ -1735,3 +1844,107 @@ int UIScene_SkinSelectMenu::PSNSignInReturned(void* pParam, bool bContinue, int 
 	return 0;
 }
 #endif // __PSVITA__
+
+void UIScene_SkinSelectMenu::LoadExternalSkin()
+{
+    OPENFILENAMEW ofn;
+    wchar_t szFile[MAX_PATH];
+
+    ZeroMemory(&ofn, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = NULL;
+    ofn.lpstrFile = szFile;
+    ofn.lpstrFile[0] = L'\0';
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrFilter = L"PNG Files\0*.png\0All Files\0*.*\0";
+    ofn.nFilterIndex = 1;
+
+    // IMPORTANT: OFN_NOCHANGEDIR prevents the File Explorer from changing the current working directory.
+    // If the directory changes, the game will FAIL TO SAVE worlds (Assertion failed in STO_SaveGame.cpp).
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (GetOpenFileNameW(&ofn) == TRUE)
+    {
+        std::ifstream file(ofn.lpstrFile, std::ios::binary | std::ios::ate);
+        if (file.is_open())
+        {
+            std::streamsize size = file.tellg();
+            if (size <= 0 || size > 2 * 1024 * 1024) { // Limite 2MB
+                file.close();
+                ui.PlayUISFX(eSFX_CraftFail);
+                return;
+            }
+            file.seekg(0, std::ios::beg);
+
+            // MEMORY MANAGEMENT: AddMemoryTextureFile does NOT copy the buffer; it uses the pointer directly.
+            // If you use a local vector or stack buffer, the skin will corrupt/crash as soon as the function returns.
+            PBYTE persistentBuffer = new (std::nothrow) BYTE[(size_t)size];
+            if (!persistentBuffer || !file.read((char*)persistentBuffer, size)) {
+                if(persistentBuffer) delete[] persistentBuffer;
+                file.close();
+                return;
+            }
+
+            // Validate PNG Header and Dimensions (64x32 or 64x64)
+            if (size > 24 && (unsigned char)persistentBuffer[0] == 0x89 && persistentBuffer[1] == 'P') 
+            {
+                unsigned int w = (unsigned char)persistentBuffer[16] << 24 | (unsigned char)persistentBuffer[17] << 16 | (unsigned char)persistentBuffer[18] << 8 | (unsigned char)persistentBuffer[19];
+                unsigned int h = (unsigned char)persistentBuffer[20] << 24 | (unsigned char)persistentBuffer[21] << 16 | (unsigned char)persistentBuffer[22] << 8 | (unsigned char)persistentBuffer[23];
+
+                if ((w == 64 && h == 32) || (w == 64 && h == 64))
+                {
+                    // CACHE BUSTING: If we use the same filename (e.g., "custom.png"), the engine's texture cache won't refresh.
+                    // We use a counter to generate unique texture names (ugcskin00000100.png, 120, etc).
+                    static int s_ugcSkinLoadCount = 0;
+                    s_ugcSkinLoadCount++;
+                    
+                    wchar_t textureNameBuf[256];
+                    // Standard ugcskinXXXXXXXX.png naming is required for correct internal ID generation via getSkinIdFromPath.
+                    // We shift the counter by 5 bits to align with the UGC bitmask (lower 5 bits are reserved for default skins).
+                    swprintf(textureNameBuf, 256, L"ugcskin%08X.png", 0x100 + (s_ugcSkinLoadCount << 5));
+                    wstring textureName = textureNameBuf;
+                    
+                    // Optional: Remove previous custom texture from memory to avoid leaks
+                    if (m_bUsingCustomSkin && !m_selectedSkinPath.empty()) {
+                        app.RemoveMemoryTextureFile(m_selectedSkinPath);
+                    }
+                    
+                    // 1. Add texture data to the in-memory filesystem
+                    app.AddMemoryTextureFile(textureName, persistentBuffer, (DWORD)size);
+                    
+                    // --- PERSISTENCE: Save the custom skin to disk ---
+                    // Create the 'CustomSkin' directory if it doesn't exist, and save as 'custom_skin_%username%.png'
+                    CreateDirectoryW(L"CustomSkin", NULL);
+                    wstring username = ProfileManager.GetDisplayName(m_iPad);
+                    if (username.empty()) username = L"default";
+                    WCHAR skinPath[MAX_PATH];
+                    swprintf(skinPath, 256, L"CustomSkin\\custom_skin_%ls.png", username.c_str());
+                    
+                    std::ofstream outFile(skinPath, std::ios::binary);
+                    if (outFile.is_open())
+                    {
+                        outFile.write((char*)persistentBuffer, size);
+                        outFile.close();
+                    }
+                    
+                    // 2. Apply the skin path to the local player character
+                    app.SetPlayerSkin(m_iPad, textureName);
+
+                    // 3. Force UI refresh and update internal state
+                    m_bUsingCustomSkin = true;
+                    m_customSkinTextureName = textureName;
+                    m_selectedSkinPath = textureName;
+                    m_currentSkinPath = textureName;
+                    m_selectedCapePath = L""; 
+                    handleSkinIndexChanged();
+
+                    file.close();
+                    return;
+                }
+            }
+            delete[] persistentBuffer; // Cleanup if validation or loading failed
+            ui.PlayUISFX(eSFX_CraftFail);
+            file.close();
+        }
+    }
+}
