@@ -7,6 +7,8 @@
 #include "..\..\Windows64\Network\WinsockNetLayer.h"
 #include "..\..\Minecraft.h"
 #include "..\..\User.h"
+#include <iostream>
+#include <fstream>
 #endif
 
 CPlatformNetworkManagerStub *g_pPlatformNetworkManager;
@@ -695,6 +697,8 @@ void CPlatformNetworkManagerStub::TickSearch()
 #endif
 }
 
+std::vector<FriendSessionInfo*>* allocatedServers = NULL;
+
 void CPlatformNetworkManagerStub::SearchForGames()
 {
 #ifdef _WINDOWS64
@@ -729,6 +733,66 @@ void CPlatformNetworkManagerStub::SearchForGames()
 
 		friendsSessions[0].push_back(info);
 	}
+
+	#ifdef _WINDOWS64 //Should we have this windows64 only? idk i havent tested so...
+	ifstream ServersTxt("servers.txt");
+
+	//Memory leak prevention
+	if (allocatedServers != NULL) {
+		for (FriendSessionInfo* info : *allocatedServers) {
+			delete(info);
+		}
+		delete(allocatedServers);
+	}
+	allocatedServers = new vector<FriendSessionInfo*>;
+
+	if (ServersTxt) {
+
+		string line;
+		wstring wline;
+		int phase = 0;
+
+		string ip;
+		wstring port;
+		wstring name;
+
+		while (getline(ServersTxt, line)) {
+			wline = convStringToWstring(line);
+			if (phase == 0) {
+				ip = line;
+				phase = 1;
+			}
+			else if (phase == 1) {
+				port = wline;
+				phase = 2;
+			}
+			else if (phase == 2) {
+				name = wline;
+				phase = 0;
+
+				//Add server to the list!
+				FriendSessionInfo* info = new FriendSessionInfo();
+				wchar_t label[128];
+				wcsncpy_s(label, sizeof(label)/sizeof(wchar_t), name.c_str(), _TRUNCATE);
+				size_t nameLen = wcslen(label);
+				info->displayLabel = new wchar_t[nameLen+1];
+				wcscpy_s(info->displayLabel, nameLen + 1, label);
+				info->displayLabelLength = (unsigned char)nameLen;
+				info->displayLabelViewableStartIndex = 0;
+				info->data.isReadyToJoin = true;
+				info->data.isJoinable = true;
+				strncpy_s(info->data.hostIP, sizeof(info->data.hostIP), ip.c_str(), _TRUNCATE);
+				info->data.hostPort = stoi(port);
+				info->sessionId = (SessionID)(static_cast<uint64_t>(inet_addr(ip.c_str())) | (static_cast<uint64_t>(stoi(port)) << 32));
+				friendsSessions[0].push_back(info);
+
+				//save for later deletion!
+				allocatedServers->push_back(info);
+			}
+		}
+		ServersTxt.close();
+	}
+	#endif
 
 	m_searchResultsCount[0] = (int)friendsSessions[0].size();
 
